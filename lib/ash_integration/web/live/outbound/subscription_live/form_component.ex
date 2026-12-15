@@ -403,8 +403,7 @@ defmodule AshIntegration.Web.Outbound.SubscriptionLive.FormComponent do
             <li>
               <strong>Return</strong>
               the descriptor to deliver — mutate and return <code class="text-xs">defaults</code>, or build a fresh table. Exposing
-              no <code class="text-xs">transform</code>
-              sends the defaults unchanged.
+              no <code class="text-xs">transform</code> sends the defaults unchanged.
             </li>
             <li>
               Return <code class="text-xs">nil</code> to skip the event.
@@ -475,8 +474,7 @@ defmodule AshIntegration.Web.Outbound.SubscriptionLive.FormComponent do
               </li>
               <li>
                 Withheld deliveries are recorded as <code class="text-xs">suppressed</code>, not
-                <code class="text-xs">delivered</code>
-                — so "last delivered" stays accurate.
+                <code class="text-xs">delivered</code> — so "last delivered" stays accurate.
               </li>
               <li>
                 Set <code class="text-xs">result.dedup_on</code>
