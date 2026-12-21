@@ -129,6 +129,44 @@ defmodule Example.Outbound.EventDispatchTest do
     assert event.last_error =~ "Transform error"
   end
 
+  # An insert Postgres (or the JSON encoder) refuses rolls back the event's whole
+  # fan-out, and the event is re-emitted on every lease expiry: one bad script would
+  # stop every other subscription to the same event.
+  test "a transform whose outcome can't be stored parks alone, not the whole event",
+       %{connection: dest} do
+    healthy = create_subscription!(dest, "widget.updated")
+
+    broken =
+      for body <- [
+            ~S|defaults.body = {name = string.sub("مرحبا", 1, 3)} return defaults|,
+            ~S|defaults.body = {name = "a\0b"} return defaults|,
+            "defaults.body = {f = print} return defaults",
+            "defaults.body = {[true] = 1} return defaults",
+            ~S|error(string.sub("مرحبا", 1, 3))|,
+            ~S|error("a\0b")|
+          ] do
+        Ash.Seed.seed!(Subscription, %{
+          connection_id: dest.id,
+          event_type: "widget.updated",
+          version: 1,
+          transform_source: "function transform(event, defaults) #{body} end",
+          active: true,
+          suspended: false
+        })
+      end
+
+    create_widget!(%{name: "w", stock: 1})
+    drain_dispatch!()
+
+    assert [%{state: :pending}] = events_for(healthy)
+
+    for subscription <- broken do
+      assert [%{state: :parked, last_error: "Transform error: " <> _}] = events_for(subscription)
+    end
+
+    assert Enum.all?(all_facts(), & &1.dispatched_at)
+  end
+
   test "egress: an unresolvable base_url stays deliverable while a transform-set private URL parks",
        %{connection: _default} do
     # Build-time distinction (guard on): an unresolvable base_url stays :pending (a

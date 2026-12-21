@@ -84,6 +84,7 @@ defmodule AshIntegration.Transport.Utils do
                         x-signature signature x-api-key api-key x-auth-token)
 
   @max_error_len 300
+  @max_message_len 4_096
   @max_response_body_len 4_096
 
   # The stored/displayed copy of a reflected response body (persisted in
@@ -213,6 +214,14 @@ defmodule AshIntegration.Transport.Utils do
   """
   @spec scrub_reason(term()) :: String.t()
   def scrub_reason(reason), do: reason |> summarize_reason() |> truncate(@max_error_len)
+
+  @doc """
+  Make a human-readable message safe to store: valid UTF-8, no NUL bytes, and at most
+  #{@max_message_len} bytes. Unlike `scrub_reason/1` it does not redact, so it is for text
+  an operator's own script or producer wrote.
+  """
+  @spec storable_message(String.t()) :: String.t()
+  def storable_message(message) when is_binary(message), do: truncate(message, @max_message_len)
 
   defp summarize_reason(reason) when is_atom(reason), do: inspect(reason)
   defp summarize_reason(reason) when is_number(reason), do: to_string(reason)

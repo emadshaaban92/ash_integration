@@ -16,6 +16,7 @@ defmodule AshIntegration.Outbound.Delivery.Reprocessor do
   alias AshIntegration.Outbound.Delivery.Scheduler
   alias AshIntegration.Outbound.Declare.Registry
   alias AshIntegration.Telemetry
+  alias AshIntegration.Transport.Utils
 
   @doc """
   Re-run one delivery from its immutable Event.
@@ -190,6 +191,7 @@ defmodule AshIntegration.Outbound.Delivery.Reprocessor do
   # `do_reprocess_event/1`'s `Ash.load!(delivery, [:event, :subscription, :connection])`
   # — the same load whose nil-checks decide whether a reprocess can run at all.
   defp park!(delivery, reason, failure_kind) do
+    reason = Utils.storable_message(reason)
     update!(delivery, :park, %{delivery: nil, last_error: reason})
 
     :telemetry.execute(
