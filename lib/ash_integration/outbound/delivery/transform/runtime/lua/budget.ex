@@ -252,6 +252,13 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.Budget do
   rescue
     e in [Lua.RuntimeException, Lua.CompilerException] ->
       {:error, classify(e, limits, subject)}
+
+    # A defect in the VM or its parser. Reported as itself: escaping here would crash the
+    # sandbox `Task`, which the caller can only describe as "crashed or was killed".
+    # The same goes for a host API the script calls, so its exception message becomes
+    # visible to whoever can see the delivery.
+    e ->
+      {:error, "#{subject} failed inside the Lua VM: #{Exception.message(e)}"}
   end
 
   @doc false
