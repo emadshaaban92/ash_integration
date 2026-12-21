@@ -175,6 +175,9 @@ shaped this way. The `guides/` docs are user-facing *how-to*.
   can predict where things live in the others.
 - **Small, single-purpose files.** A path like `delivery/changes/on_delivery_failure.ex`
   tells you its contents without opening it. Keep new files that shape.
+- **Property tests** live beside the example-based ones as `*_property_test.exs`
+  (`ExUnitProperties`; `stream_data` arrives through `ash`). Reach for one when a
+  pure function has a rule that must hold for *any* input.
 - **Optional transports** (`brod`, `swoosh`, `gen_smtp`) are `optional: true` deps —
   guard code that touches them.
 

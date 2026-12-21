@@ -26,7 +26,8 @@ locals_without_parens = spark_locals_without_parens ++ extra_locals_without_pare
     :ash_phoenix,
     :spark,
     :phoenix,
-    :phoenix_live_view
+    :phoenix_live_view,
+    :stream_data
   ],
   inputs: ["*.{ex,exs}", "{config,lib,test}/**/*.{ex,exs}"],
   plugins: [Spark.Formatter, Phoenix.LiveView.HTMLFormatter],

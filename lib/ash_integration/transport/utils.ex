@@ -64,9 +64,10 @@ defmodule AshIntegration.Transport.Utils do
 
   @doc """
   Coerce an HTTP response body to a string for storage/logging. Binaries pass
-  through untouched; otherwise we JSON-encode, falling back to `inspect/1`.
+  through, with any invalid UTF-8 or NUL byte (neither storable in Postgres)
+  replaced; otherwise we JSON-encode, falling back to `inspect/1`.
   """
-  def body_to_string(body) when is_binary(body), do: body
+  def body_to_string(body) when is_binary(body), do: to_storable(body)
 
   def body_to_string(body) do
     case Jason.encode(body) do
@@ -178,9 +179,12 @@ defmodule AshIntegration.Transport.Utils do
   def mask_response_body(body) when is_binary(body) do
     # Value class `(?:\\.|[^"\r\n])+` consumes escaped quotes (`\"`) so a JSON
     # value containing one (`"token":"ab\"cd"`) is masked in full, not just up to
-    # the escaped quote.
+    # the escaped quote. The `["` prefix covers echo services that render each header
+    # as a list of values (`"Authorization":["Bearer …"]`, Go's `http.Header`). Only
+    # the first value is masked, which suffices: headers are de-duplicated before a
+    # send, so an echo of ours never lists two. `=>` is Ruby's `Hash#inspect`.
     Regex.replace(
-      ~r/("?(?:authorization|proxy-authorization|x-signature|signature|x-api-key|api-key|cookie|set-cookie|x-auth-token)"?\s*[:=]\s*"?)((?:\\.|[^"\r\n])+)/i,
+      ~r/("?(?:authorization|proxy-authorization|x-signature|signature|x-api-key|api-key|cookie|set-cookie|x-auth-token)"?\s*(?:=>|[:=])\s*(?:\[\s*"|"?))((?:\\.|[^"\r\n])+)/i,
       body,
       "\\1[REDACTED]"
     )
@@ -240,10 +244,33 @@ defmodule AshIntegration.Transport.Utils do
 
   defp simple_term?(value), do: is_atom(value) or is_number(value) or is_binary(value)
 
-  defp truncate(string, max) when byte_size(string) > max,
-    do: binary_part(string, 0, max) <> "…(truncated)"
+  # Bound `string` to `max` bytes AND make it storable: Postgres rejects invalid UTF-8
+  # and NUL bytes, in `text` and `jsonb` alike, and a rejected bookkeeping write leaves
+  # the delivery `:scheduled` — i.e. re-sent on every lease expiry. So never cut inside
+  # a multi-byte character, and replace whatever the target sent that can't be stored.
+  # The second cut is needed because each replacement character is 3 bytes.
+  defp truncate(string, max) do
+    clean = string |> cut(max) |> to_storable()
 
-  defp truncate(string, _max), do: string
+    if byte_size(string) > max or byte_size(clean) > max,
+      do: cut(clean, max) <> "…(truncated)",
+      else: clean
+  end
+
+  defp to_storable(string),
+    do: string |> String.replace_invalid() |> String.replace(<<0>>, "\uFFFD")
+
+  defp cut(string, max) when byte_size(string) <= max, do: string
+  defp cut(string, max), do: binary_part(string, 0, char_boundary(string, max, 3))
+
+  # Step back off UTF-8 continuation bytes (at most 3 in a valid character).
+  defp char_boundary(string, pos, steps) when pos > 0 and steps > 0 do
+    if :binary.at(string, pos) in 0x80..0xBF,
+      do: char_boundary(string, pos - 1, steps - 1),
+      else: pos
+  end
+
+  defp char_boundary(_string, pos, _steps), do: pos
 
   @doc """
   Encode a stored delivery body/value (a decoded term) to the exact wire bytes,
