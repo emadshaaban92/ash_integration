@@ -164,6 +164,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     warning: STARTTLS can be stripped by an active attacker, so `tls: :always` is
     recommended for internet-facing relays.
 
+- **The SSRF egress guard now covers the IPv6 ranges it missed.** An IPv6 address
+  that embeds an IPv4 one was checked against the IPv4 rules only in its
+  `::ffff:a.b.c.d` form. The NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`),
+  IPv4-translated (`::ffff:0:0:0/96`) and IPv4-compatible (`::/96`) forms are now
+  checked too, so
+  `http://[64:ff9b::a9fe:a9fe]/` no longer reaches the metadata endpoint on a NAT64
+  network. Multicast, documentation, site-local, discard-only, Teredo and local-use
+  NAT64 addresses are now blocked, matching the IPv4 list.
+
+- **Reflected secrets rendered as a JSON list or a Ruby hash are now masked.** An
+  echo endpoint that returns headers as `"Authorization":["Bearer …"]` (Go's
+  `http.Header`) or `"Authorization"=>"Bearer …"` (Ruby's `Hash#inspect`) had our
+  secret stored in the delivery log.
+
 - **Hardened the auth/secrets layer.** A pass over the outbound auth, signing, and
   OAuth2 code closed several holes:
   - `req_options` / `oauth2_req_options` can no longer override the transport's
@@ -524,6 +538,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     measurements), so a suspension monitor catches the opt-in halt.
 
 ### Fixed
+
+- **A response body Postgres can't store no longer makes a delivery repeat
+  forever.** Response bodies were capped by bytes, so text in a multi-byte script
+  could be cut inside a character; Latin-1 text, binary data and NUL bytes were
+  stored as received. Postgres rejects all of these, so the write recording the
+  outcome failed, the row stayed `:scheduled`, and the target received the same
+  event again on every lease expiry. Any non-ASCII response over 4 KB could trigger
+  it. Bodies and error strings are now cut on a character boundary, and bytes that
+  can't be stored are replaced with `U+FFFD`.
 
 - **The default sort on every injected browse action is no longer silently
   dropped.** The `:index`, `:for_subscription`, and `:parked` read actions

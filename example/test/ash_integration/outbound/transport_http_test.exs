@@ -428,6 +428,32 @@ defmodule Example.Outbound.TransportHttpTest do
     assert [:permanent] = failed_log_classes(:subscription_id, s1.id)
   end
 
+  # Postgres rejects invalid UTF-8 and NUL bytes. If the bookkeeping write fails on one,
+  # the row stays `:scheduled` and the target is sent the same event on every lease expiry.
+  describe "a response body Postgres can't store as-is still settles the delivery" do
+    for {label, body} <- [
+          {"multi-byte text cut by the log cap", "x" <> String.duplicate("م", 3_000)},
+          {"multi-byte text cut by the stored-copy cap", "x" <> String.duplicate("م", 40_000)},
+          {"Latin-1", <<"caf", 0xE9>>},
+          {"a NUL byte", "a\0b"}
+        ] do
+      test "#{label}", %{connection: dest} do
+        subscription = create_subscription!(dest)
+
+        for {status, state} <- [{200, :delivered}, {422, :failed}] do
+          Req.Test.stub(AshIntegration.Outbound.Wire.Transports.Http, fn conn ->
+            Plug.Conn.send_resp(conn, status, unquote(body))
+          end)
+
+          event = create_event!(subscription, event_key: "k-#{status}", data: %{"a" => 1})
+          drain_delivery!()
+
+          assert reload(event).state == state
+        end
+      end
+    end
+  end
+
   # ── Helpers ───────────────────────────────────────────────────────────────
 
   defp create_user! do

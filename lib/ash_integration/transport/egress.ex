@@ -50,6 +50,26 @@ defmodule AshIntegration.Transport.Egress do
     {{240, 0, 0, 0}, 4}
   ]
 
+  # IPv6 ranges blocked outright — the counterparts of the v4 list. Loopback (`::1`)
+  # and unspecified (`::`) are absent because `embedded_ipv4/1` maps them into
+  # `0.0.0.0/8`.
+  @blocked_ipv6 [
+    # NAT64 local-use prefix (RFC 8215): translates to a private v4 network
+    {{0x64, 0xFF9B, 1, 0, 0, 0, 0, 0}, 48},
+    # Discard-only (RFC 6666)
+    {{0x100, 0, 0, 0, 0, 0, 0, 0}, 64},
+    # Teredo (its embedded v4 is an obfuscated NAT address, so block it whole)
+    {{0x2001, 0, 0, 0, 0, 0, 0, 0}, 32},
+    # Documentation
+    {{0x2001, 0xDB8, 0, 0, 0, 0, 0, 0}, 32},
+    {{0x3FFF, 0, 0, 0, 0, 0, 0, 0}, 20},
+    # Unique-local, link-local, deprecated site-local, multicast
+    {{0xFC00, 0, 0, 0, 0, 0, 0, 0}, 7},
+    {{0xFE80, 0, 0, 0, 0, 0, 0, 0}, 10},
+    {{0xFEC0, 0, 0, 0, 0, 0, 0, 0}, 10},
+    {{0xFF00, 0, 0, 0, 0, 0, 0, 0}, 8}
+  ]
+
   @doc """
   Validate `url` against the configured egress policy, returning only a message.
 
@@ -252,30 +272,45 @@ defmodule AshIntegration.Transport.Egress do
 
   # ── Address classification ───────────────────────────────────────────────
 
-  defp blocked_address?({a, b, c, d}) do
-    Enum.any?(@blocked_ipv4, fn {network, prefix} -> in_cidr?({a, b, c, d}, network, prefix) end)
+  defp blocked_address?(address) when tuple_size(address) == 4,
+    do: in_any_cidr?(address, @blocked_ipv4)
+
+  # An IPv6 address that carries an IPv4 one reaches that v4 host, so it gets the v4
+  # verdict: `[64:ff9b::a9fe:a9fe]` is the metadata endpoint on a NAT64 network, just
+  # as `[::ffff:169.254.169.254]` is on any dual-stack host.
+  defp blocked_address?(address) when tuple_size(address) == 8 do
+    case embedded_ipv4(address) do
+      nil -> in_any_cidr?(address, @blocked_ipv6)
+      ipv4 -> blocked_address?(ipv4)
+    end
   end
 
-  # IPv6: loopback (::1), unspecified (::), link-local (fe80::/10), unique-local
-  # (fc00::/7), and IPv4-mapped (::ffff:0:0/96 → reuse the v4 rules).
-  defp blocked_address?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
-  defp blocked_address?({0, 0, 0, 0, 0, 0, 0, 0}), do: true
-  defp blocked_address?({0, 0, 0, 0, 0, 0xFFFF, g, h}), do: blocked_address?(v4_of(g, h))
-  defp blocked_address?({first, _, _, _, _, _, _, _}) when (first &&& 0xFFC0) == 0xFE80, do: true
-  defp blocked_address?({first, _, _, _, _, _, _, _}) when (first &&& 0xFE00) == 0xFC00, do: true
-  defp blocked_address?(_address), do: false
+  # IPv4-mapped (::ffff:0:0/96), IPv4-translated (::ffff:0:0:0/96), IPv4-compatible
+  # (::/96, deprecated), the well-known NAT64 prefix (64:ff9b::/96), and 6to4 (2002::/16).
+  defp embedded_ipv4({0, 0, 0, 0, 0, 0xFFFF, g, h}), do: v4_of(g, h)
+  defp embedded_ipv4({0, 0, 0, 0, 0xFFFF, 0, g, h}), do: v4_of(g, h)
+  defp embedded_ipv4({0, 0, 0, 0, 0, 0, g, h}), do: v4_of(g, h)
+  defp embedded_ipv4({0x64, 0xFF9B, 0, 0, 0, 0, g, h}), do: v4_of(g, h)
+  defp embedded_ipv4({0x2002, g, h, _, _, _, _, _}), do: v4_of(g, h)
+  defp embedded_ipv4(_address), do: nil
 
   defp v4_of(g, h), do: {div(g, 256), rem(g, 256), div(h, 256), rem(h, 256)}
 
-  defp in_cidr?({a, b, c, d}, {na, nb, nc, nd}, prefix) do
-    ip = :binary.decode_unsigned(<<a, b, c, d>>)
-    net = :binary.decode_unsigned(<<na, nb, nc, nd>>)
-    mask = mask32(prefix)
-    (ip &&& mask) == (net &&& mask)
+  # Same network ⇔ the leading `prefix` bits agree.
+  defp in_any_cidr?(address, cidrs) do
+    {ip, width} = to_integer(address)
+
+    Enum.any?(cidrs, fn {network, prefix} ->
+      {net, ^width} = to_integer(network)
+      ip >>> (width - prefix) == net >>> (width - prefix)
+    end)
   end
 
-  defp mask32(0), do: 0
-  defp mask32(prefix), do: 0xFFFFFFFF <<< (32 - prefix) &&& 0xFFFFFFFF
+  defp to_integer({a, b, c, d}), do: {:binary.decode_unsigned(<<a, b, c, d>>), 32}
+
+  defp to_integer({a, b, c, d, e, f, g, h}) do
+    {:binary.decode_unsigned(<<a::16, b::16, c::16, d::16, e::16, f::16, g::16, h::16>>), 128}
+  end
 
   # ── Config ────────────────────────────────────────────────────────────────
 

@@ -267,7 +267,9 @@ pipeline into an SSRF primitive.
 
 The egress guard resolves the host of the effective delivery URL (covering both
 the `base_url`-joined path **and** a transform-set `defaults.url`) and **blocks**
-it when any resolved address is private/loopback/link-local/metadata. It runs at
+it when any resolved address is private/loopback/link-local/metadata. An IPv6
+address that embeds an IPv4 one (IPv4-mapped, NAT64, 6to4) is judged by the IPv4
+address it reaches. The guard runs at
 dispatch (a blocked URL **parks** the delivery with a readable error, so no
 retries are wasted) and again at send time (a backstop against DNS rebinding).
 
