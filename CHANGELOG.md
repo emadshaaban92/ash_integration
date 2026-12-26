@@ -539,6 +539,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One subscription's transform can no longer stop an event for all of them.** A
+  transform could return a value the delivery row can't hold: a string cut inside a
+  character (`string.sub` on any non-ASCII name), a NUL byte, a function, a table that
+  contains itself, or a boolean table key. The insert then failed, which rolled back the
+  event's whole fan-out, so no subscription received it and it was retried forever. An
+  `error(...)` message with such bytes did the same. These now park only the delivery
+  concerned, and the message names the field.
+- **A transform result no longer changes silently on the way out.** A table mixing list
+  items and named fields (`{1, 2, x = 3}`) could lose its field names (`[1, 2, 3]`); it
+  is now an object with every entry. A table keyed by id (`{[1042] = "a"}`) was sent as a
+  list without the ids; it is now an object too, unless every key is 10 or less. A `0/0` was delivered as the string `"nan"`; it now
+  parks.
+- **Saving a script the Lua parser crashes on (`function f nil`) no longer raises.** It
+  is reported as a script that does not parse.
+
 - **A response body Postgres can't store no longer makes a delivery repeat
   forever.** Response bodies were capped by bytes, so text in a multi-byte script
   could be cut inside a character; Latin-1 text, binary data and NUL bytes were

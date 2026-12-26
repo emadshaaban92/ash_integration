@@ -247,6 +247,7 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
   alias AshIntegration.Outbound.Delivery.Transform.Limits
   alias AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.Budget
   alias AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.DatetimeAPI
+  alias AshIntegration.Transport.Utils
 
   # Always loaded, ahead of any host-configured API.
   @builtin_apis [DatetimeAPI]
@@ -562,6 +563,10 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
       {:ok, _chunk} -> :ok
       {:error, errors} -> {:error, "script does not parse: #{format_errors(errors)}"}
     end
+  rescue
+    # The parser raises, rather than answering `{:error, _}`, on a few malformed inputs
+    # (`function f nil`). This runs in the process saving the form, so don't let it.
+    _exception -> {:error, "script does not parse: the Lua parser could not read it"}
   end
 
   # `parse_chunk/1` answers `{:error, %Lua.CompilerException{}}`. The list clause
@@ -600,7 +605,7 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
     # Because the task is `async_nolink`, a brutal-kill or crash here comes back
     # as `{:exit, _}` — never propagated to (and crashing) the caller.
     case Task.yield(task, limits.timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
+      {:ok, result} -> storable_error(result)
       {:exit, _reason} -> {:error, "transform sandbox crashed or was killed"}
       nil -> {:error, "script execution timed out after #{limits.timeout_ms}ms"}
     end
@@ -628,11 +633,18 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
     # it), so a pathological source can't multiply latency by the number of
     # callbacks the way per-call Tasks would.
     case Task.yield(task, limits.timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
+      {:ok, result} -> storable_error(result)
       {:exit, _reason} -> {:error, "signing sandbox crashed or was killed"}
       nil -> {:error, "signing callbacks timed out after #{limits.timeout_ms}ms"}
     end
   end
+
+  # An error message can quote whatever the script raised (`error(event.data.name)`), and
+  # it is stored on the row and shown on the dashboard.
+  defp storable_error({:error, message}) when is_binary(message),
+    do: {:error, Utils.storable_message(message)}
+
+  defp storable_error(result), do: result
 
   # The signing callbacks the runtime knows about, in no particular order.
   @signing_callbacks ~w(content string_to_sign headers body url)
@@ -679,7 +691,7 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
       lua = set_global(lua, :__ctx, ctx)
 
       case Budget.eval(lua, "__sign_result = #{fname}(__ctx)", limits, "signing callback") do
-        {:ok, lua} -> {:ok, {:defined, decode_result(Lua.get!(lua, [:__sign_result]))}}
+        {:ok, lua} -> decode_signing(Lua.get!(lua, [:__sign_result]), fname)
         {:error, message} -> {:error, message}
       end
     else
@@ -688,6 +700,13 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
   rescue
     e in [Lua.RuntimeException, Lua.CompilerException] ->
       {:error, Exception.message(e)}
+  end
+
+  defp decode_signing(value, fname) do
+    case decode_result(value, :binary) do
+      {:ok, value} -> {:ok, {:defined, value}}
+      {:error, message} -> {:error, "the signing `#{fname}` callback #{message}"}
+    end
   end
 
   defp read_defined(lua) do
@@ -726,8 +745,12 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
   # The transform's return value (`nil` → skip the event).
   defp read_result(lua) do
     case Lua.get!(lua, [@result_global]) do
-      nil -> {:ok, :skip}
-      result -> {:ok, decode_result(result)}
+      nil ->
+        {:ok, :skip}
+
+      result ->
+        with {:error, message} <- decode_result(result, :text),
+             do: {:error, "the transform #{message}"}
     end
   end
 
@@ -814,31 +837,107 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
   defp stringify_keys(list) when is_list(list), do: Enum.map(list, &stringify_keys/1)
   defp stringify_keys(value), do: value
 
-  defp decode_result(table) when is_list(table) do
-    cond do
-      table == [] ->
-        []
+  # The runtime boundary carries JSON-shaped data only (see the `Runtime` behaviour),
+  # but a script can return anything the VM has. What isn't JSON-shaped is refused HERE,
+  # naming the field: further on it either changes meaning silently or makes the insert
+  # raise, which rolls back the whole event's fan-out and re-emits it on every lease
+  # expiry, for every subscription.
+  #
+  # `strings: :text` also requires each string to be storable (valid UTF-8, no NUL).
+  # `string.sub` cuts by byte, so slicing any non-ASCII name produces one that isn't.
+  # Signing callbacks use `:binary`: a string to sign is raw bytes and is never stored.
+  defp decode_result(value, strings) do
+    {:ok, decode_value(value, strings, [])}
+  catch
+    {:undeliverable, path, reason} ->
+      field =
+        if path == [], do: "the returned value", else: path |> Enum.reverse() |> Enum.join(".")
 
-      keyword_table?(table) ->
-        Map.new(table, fn {k, v} -> {k, decode_result(v)} end)
+      {:error, "returned a value that can't be delivered: #{field} #{reason}"}
+  end
 
-      sequence_table?(table) ->
-        table |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&decode_result(elem(&1, 1)))
+  defp decode_value([], _strings, _path), do: []
 
-      true ->
-        Enum.map(table, &decode_result/1)
+  defp decode_value(table, strings, path) when is_list(table) do
+    if list_table?(table) do
+      table
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(fn {key, value} -> decode_value(value, strings, [key | path]) end)
+    else
+      decode_object(table, strings, path)
     end
   end
 
-  defp decode_result(value), do: value
+  # Lua NaN. (Its infinities are already finite floats: the VM clamps them to ±1.0e308.)
+  defp decode_value(value, _strings, path)
+       when is_atom(value) and not is_boolean(value) and not is_nil(value),
+       do: undeliverable(path, "is not a finite number")
 
-  defp keyword_table?([{k, _v} | _]) when is_binary(k), do: true
-  defp keyword_table?(_), do: false
+  defp decode_value(value, _strings, _path)
+       when is_number(value) or is_boolean(value) or is_nil(value),
+       do: value
 
-  # Lua returns a sequence (array) table as an integer-keyed proplist
-  # (`[{1, v1}, {2, v2}, ...]`). Decode it to an ordered list of decoded values.
-  defp sequence_table?([{k, _v} | _]) when is_integer(k), do: true
-  defp sequence_table?(_), do: false
+  defp decode_value(string, :binary, _path) when is_binary(string), do: string
+
+  defp decode_value(string, :text, path) when is_binary(string) do
+    cond do
+      not String.valid?(string) ->
+        undeliverable(
+          path,
+          "is not valid UTF-8 (string.sub cuts by byte; use utf8.offset to cut by character)"
+        )
+
+      String.contains?(string, <<0>>) ->
+        undeliverable(path, "contains a NUL byte")
+
+      true ->
+        string
+    end
+  end
+
+  # The VM leaves a table that contains itself as a reference instead of recursing.
+  defp decode_value({:tref, _}, _strings, path), do: undeliverable(path, "contains itself")
+
+  defp decode_value(_other, _strings, path),
+    do: undeliverable(path, "is not data (a function or other VM value)")
+
+  # List or lookup table? Lua has one type for both, and a list with `null` items has
+  # gaps in its keys, so "exactly 1..n" would turn `[1, null, 3]` into an object. This is
+  # lua-cjson's default rule: a few gaps are a list, but a table keyed by id
+  # (`{[1042] = …}`) is an object, whose keys must survive.
+  @max_sparse_index 10
+  @max_sparse_ratio 2
+
+  defp list_table?(table) do
+    keys = Enum.map(table, &elem(&1, 0))
+
+    Enum.all?(keys, &(is_integer(&1) and &1 >= 1)) and
+      Enum.max(keys) <= max(@max_sparse_index, @max_sparse_ratio * length(keys))
+  end
+
+  # A table mixing named fields with list items (`{1, 2, x = 3}`) has no JSON
+  # counterpart. It becomes an object keyed "1", "2", "x", which loses nothing.
+  defp decode_object(table, strings, path) do
+    object =
+      Map.new(table, fn {key, value} ->
+        key = decode_key(key, strings, path)
+        {key, decode_value(value, strings, [key | path])}
+      end)
+
+    if map_size(object) == length(table),
+      do: object,
+      else: undeliverable(path, "has a number and a string key with the same text")
+  end
+
+  defp decode_key(key, strings, path) when is_binary(key),
+    do: decode_value(key, strings, ["key #{inspect(key)}" | path])
+
+  defp decode_key(key, _strings, _path) when is_number(key), do: to_string(key)
+
+  defp decode_key(_key, _strings, path),
+    do: undeliverable(path, "has a key that is not a string or a number")
+
+  defp undeliverable(path, reason), do: throw({:undeliverable, path, reason})
 
   # ── Config ──────────────────────────────────────────────────────────────
 

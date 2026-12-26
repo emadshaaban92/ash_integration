@@ -122,6 +122,11 @@ them; if you must change one, update this list and the relevant design doc.
    *parks* a delivery; it never touches suspension counters and is recovered with
    `reprocess`, not by waiting for an endpoint. It surfaces as its own health
    dimension.
+
+   - **Whatever a transform returns must be storable or park.** All of an event's
+     deliveries are inserted in one transaction, so a single value Postgres or the
+     JSON encoder refuses would block the event for every subscription, forever.
+     `runtime/lua.ex` refuses such values as it decodes the result.
 10. **Suspension health is derived and windowed**, recomputed from the delivery
     `Log` (not a hot-row `consecutive_failures` counter), with park-on-suspend to
     free capacity and a bounded probe for automatic recovery. See

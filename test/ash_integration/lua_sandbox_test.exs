@@ -123,6 +123,55 @@ defmodule AshIntegration.LuaSandboxTest do
       assert {:ok, ["a", "b", "c"]} = Lua.execute(script, %{})
     end
 
+    test "a result that isn't JSON-shaped is refused, naming the field" do
+      for {returned, field, reason} <- [
+            {~S|{body = {name = string.sub("مرحبا", 1, 3)}}|, "body.name", "not valid UTF-8"},
+            {~S|{body = {"ok", "a\0b"}}|, "body.2", "NUL byte"},
+            {"{body = {f = print}}", "body.f", "is not data"},
+            {"{body = {total = 0/0}}", "body.total", "not a finite number"},
+            {"{body = {[true] = 1}}", "body", "has a key that is not"},
+            {~S|{body = {"a", ["1"] = "b"}}|, "body", "same text"},
+            {"(function() local t = {} t.self = t return t end)()", "self", "contains itself"},
+            {"print", "the returned value", "is not data"}
+          ] do
+        script = "function transform(event, defaults) return #{returned} end"
+
+        assert {:error, message} = Lua.execute(script, %{})
+        assert message =~ "the transform returned a value that can't be delivered: #{field} "
+        assert message =~ reason
+      end
+    end
+
+    test "integer keys decode as a list only when they look like one" do
+      for {returned, expected} <- [
+            {"{[1] = 'a', [3] = 'c'}", ["a", "c"]},
+            {"{[10] = 'a'}", ["a"]},
+            {"{[11] = 'a'}", %{"11" => "a"}},
+            {"{[1042] = 'a', [7] = 'b'}", %{"1042" => "a", "7" => "b"}},
+            {"{[0] = 'z', [1] = 'a'}", %{"0" => "z", "1" => "a"}},
+            {"{[-1] = 'z'}", %{"-1" => "z"}}
+          ] do
+        script = "function transform(event, defaults) return #{returned} end"
+        assert Lua.execute(script, %{}) == {:ok, expected}
+      end
+    end
+
+    test "a table referenced twice is not mistaken for one that contains itself" do
+      script = "function transform() local t = {n = 1} return {a = t, b = {t, t}} end"
+
+      assert {:ok, %{"a" => %{"n" => 1}, "b" => [%{"n" => 1}, %{"n" => 1}]}} =
+               Lua.execute(script, %{})
+    end
+
+    test "an error message is stored as bounded, valid text" do
+      for script <- [~S|error("\0\255")|, ~S|error(string.rep("x", 100000))|] do
+        assert {:error, message} = Lua.execute(script, %{})
+        assert String.valid?(message)
+        refute message =~ <<0>>
+        assert byte_size(message) < 5_000
+      end
+    end
+
     test "Lua arrays of objects decode as a list of maps" do
       script = ~S"""
       function transform(event, defaults)

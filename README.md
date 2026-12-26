@@ -603,6 +603,8 @@ A **CPU-bound** host function runs inside the script's own step and heap budgets
 
 Scripts run in a sandboxed environment with no I/O and no clock (`os.time`, `os.date` and friends raise — a transform is replayed on reprocess and a signing callback re-runs per attempt, so a script reading an ambient clock stops reproducing), a 10KB size limit, and a 5-second timeout.
 
+**What a transform can return.** JSON-shaped data: strings, finite numbers, booleans and tables of them. Anything else parks the delivery with a message naming the field, such as `body.name is not valid UTF-8`. The usual cause is `string.sub`, which cuts by byte and can split a non-ASCII character; `string.sub(s, 1, utf8.offset(s, 21) - 1)` keeps the first 20 characters of a longer string. A table that mixes list items and named fields becomes an object with `"1"`, `"2"`, … as keys. So does a table keyed by large, zero or negative integers, such as `{[1042] = "a"}`; when keying by an id that may be 10 or less, use `tostring(id)`, because small integer keys look like list positions. Lua tables can't hold `null` or tell `{}` from `[]`, so a `null` field is dropped, a `null` list item is dropped and the items after it move up, and an empty object arrives as `[]`. This also applies to a subscription with no script.
+
 ## Architecture
 
 AshIntegration uses an **event-driven state machine** with **at-least-once** delivery semantics. The immutable `Event` log is the durable source of truth (the transactional outbox); the dispatch relay and the delivery relay are disposable execution mechanisms that claim rows directly from the database.
