@@ -71,8 +71,9 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.Budget do
 
   The rendered message is **not** evidence: `error("instruction budget exceeded", 0)`
   reproduces the VM's marker byte for byte, so matching on it would let a script
-  fabricate a resource-limit failure and bury its real diagnostic. The raise-time
-  tally cannot be forged, so `budget_breach?/1` requires both.
+  fabricate a resource-limit failure and bury its real diagnostic. A script's
+  `error()` always records what it raised in the exception's `:lua_value`, which
+  the VM's own raise leaves `nil`, so `budget_breach?/1` requires both.
 
   ## No ambient clock
 
@@ -266,8 +267,8 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.Budget do
   # `:unverifiable` FAILS CLOSED, unlike `budget_breach?/1` below. The asymmetry
   # is deliberate and is about what is at stake in each direction:
   #
-  #   * `budget_breach?/1` classifies a run that ALREADY failed. An unreadable
-  #     tally there costs only the uniform message — the operator still gets the
+  #   * `budget_breach?/1` classifies a run that ALREADY failed. An unrecognised
+  #     exception there costs only the uniform message — the operator still gets the
   #     VM's own error, and nothing is delivered.
   #   * Here the run SUCCEEDED and we are deciding whether to ship its result.
   #     Answering "not exhausted" because we cannot tell silently reopens the
@@ -290,22 +291,22 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.Budget do
 
   defp classify(e, _limits, _subject), do: Exception.message(e)
 
-  # Both halves required: the marker AND a raise-time tally that reached the
-  # ceiling. Either alone is forgeable or wrong. Unlike `budget_outcome/1` this
-  # may fail open: the run already failed, so an unreadable tally costs the
-  # uniform message and nothing else — the VM's own error still reaches the
-  # operator, and no result is delivered either way.
-  defp budget_breach?(%Lua.RuntimeException{value: @instruction_budget_marker} = e) do
-    case e.original |> raise_state() |> tally() do
-      {spent, ceiling} -> spent >= ceiling
-      :unknown -> false
-    end
-  end
+  # Both halves required: the marker AND a `nil` `:lua_value`, which `error()`
+  # fills for every message a script raises. The raise-time tally cannot decide
+  # this: since `lua 1.1` the VM takes its state off an exception before handing
+  # it to the host. Unlike `budget_outcome/1` this may fail open: the run already
+  # failed, so a shape this does not recognise costs the uniform message and
+  # nothing else — the VM's own error still reaches the operator, and no result
+  # is delivered either way.
+  defp budget_breach?(%Lua.RuntimeException{
+         original: %{value: @instruction_budget_marker, lua_value: nil}
+       }),
+       do: true
 
   defp budget_breach?(_exception), do: false
 
   # Read defensively; `:unknown` when the counters are not where this expects.
-  # What that then means differs by caller — see `budget_outcome/1`.
+  # What that then means is `budget_outcome/1`'s call.
   defp tally(%Lua{state: state}), do: tally(state)
 
   defp tally(%{instruction_count: spent, max_instructions: ceiling})
@@ -313,9 +314,6 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.Budget do
        do: {spent, ceiling}
 
   defp tally(_other), do: :unknown
-
-  defp raise_state(original) when is_struct(original), do: Map.get(original, :state)
-  defp raise_state(_other), do: nil
 
   defp step_budget_message(subject, detail),
     do: "#{subject} #{@step_budget_phrase} (#{detail})"
