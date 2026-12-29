@@ -196,6 +196,23 @@ defmodule AshIntegration.LuaSandboxTest do
              ]
     end
 
+    test "infinity and NaN are refused rather than sent as strings" do
+      for {expression, name} <- [
+            {"0/0", "NaN"},
+            {"1/0", "infinity"},
+            {"math.log(0)", "negative infinity"}
+          ] do
+        script = """
+        function transform(event, defaults)
+          return {body = {items = {1, #{expression}}}}
+        end
+        """
+
+        assert {:error, message} = Lua.execute(script, %{})
+        assert message =~ "the result holds #{name}, which has no JSON form"
+      end
+    end
+
     test "sandboxed functions raise runtime errors" do
       script = ~S"""
       function transform(event, defaults)
