@@ -814,6 +814,8 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
   defp stringify_keys(list) when is_list(list), do: Enum.map(list, &stringify_keys/1)
   defp stringify_keys(value), do: value
 
+  @non_finite %{inf: "infinity", neg_inf: "negative infinity", nan: "NaN"}
+
   defp decode_result(table) when is_list(table) do
     cond do
       table == [] ->
@@ -828,6 +830,14 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua do
       true ->
         Enum.map(table, &decode_result/1)
     end
+  end
+
+  # From `lua 1.2` infinity and NaN reach Elixir as atoms, and a calculation such as
+  # `math.log(0)` returns one where it used to raise. JSON has no such numbers, and an
+  # atom would go out as the string "inf", so the delivery parks instead.
+  defp decode_result(value) when is_map_key(@non_finite, value) do
+    raise Lua.RuntimeException,
+          "the result holds #{Map.fetch!(@non_finite, value)}, which has no JSON form"
   end
 
   defp decode_result(value), do: value

@@ -25,6 +25,9 @@ defmodule AshIntegration.Outbound.Delivery.Transform.Runtime.Lua.Budget do
   #   * `os_date/2` uses its SECOND argument only `when is_number(t)`; anything
   #     else — absent, nil, a string, a boolean — falls through to
   #     `System.os_time/1`.
+  #     From `lua 1.2` only an absent or nil one does; a numeric string is
+  #     converted and the rest raise. Both versions satisfy `~> 1.0`, so the
+  #     stricter rule stays.
   #
   # `{path, requirement}`, checked by `instant_given?/2`.
   @guarded_clocks [

@@ -717,6 +717,11 @@ stops a runaway tight loop — deterministically, with the budget named in
 instruction; building a body from 1000 line items costs ~1000). Raising it much
 past the default puts it back behind `timeout_ms`, where it can never fire.
 
+Building a string is charged by its size: each `..` costs one instruction per 16
+bytes of its result. Appending to one long string in a loop therefore costs the
+square of its length, and about 3,000 short XML lines can use up the default
+budget. Collect the pieces in a table and join them once with `table.concat`.
+
 > **Upgrading from before 0.3.0?** The CPU ceiling was then spelled
 > `:max_reductions` and counted BEAM reductions on the luerl backend, where
 > `100_000_000` was the right order of magnitude. As VM instructions that same
