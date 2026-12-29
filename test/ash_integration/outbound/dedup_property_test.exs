@@ -22,7 +22,7 @@ defmodule AshIntegration.Outbound.Delivery.DedupPropertyTest do
   # tell a sorting encoder from one that got lucky.
   property "key order does not matter, however the map was built" do
     check all pairs <-
-                uniq_list_of({key(), scalar()},
+                uniq_list_of({string(:printable, length: 8), scalar()},
                   uniq_fun: &elem(&1, 0),
                   min_length: 33,
                   max_length: 60
@@ -45,9 +45,13 @@ defmodule AshIntegration.Outbound.Delivery.DedupPropertyTest do
 
   defp json do
     tree(scalar(), fn child ->
-      one_of([list_of(child, max_length: 5), map_of(key(), child, max_length: 5)])
+      one_of([list_of(child, max_length: 5), object(key(), child)])
     end)
   end
+
+  # Not `map_of/3`: it gives up when a small generation size repeats a key too often.
+  defp object(key, value),
+    do: map(list_of({key, value}, max_length: 5), &Map.new/1)
 
   defp key, do: string(:printable, max_length: 8)
 

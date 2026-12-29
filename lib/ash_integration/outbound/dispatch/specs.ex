@@ -22,6 +22,7 @@ defmodule AshIntegration.Outbound.Dispatch.Specs do
   alias AshIntegration.Outbound.Delivery.Resolver
   alias AshIntegration.Outbound.Wire.Envelope
   alias AshIntegration.Telemetry
+  alias AshIntegration.Transport.Utils
 
   @type spec :: %{
           :attrs => map(),
@@ -177,7 +178,11 @@ defmodule AshIntegration.Outbound.Dispatch.Specs do
   # `:parked` emit query-free.
   defp park_spec(event, subscription, reason, failure_kind) do
     event
-    |> spec(subscription, %{delivery: nil, state: :parked, last_error: reason})
+    |> spec(subscription, %{
+      delivery: nil,
+      state: :parked,
+      last_error: Utils.storable_message(reason)
+    })
     |> Map.merge(%{
       failure_kind: failure_kind,
       subscription_name: Telemetry.name_of(subscription),

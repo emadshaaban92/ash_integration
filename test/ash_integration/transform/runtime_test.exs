@@ -84,6 +84,15 @@ defmodule AshIntegration.Transform.RuntimeTest do
       refute message =~ "Lua.CompilerException"
     end
 
+    test "a script the parser itself crashes on is rejected, not raised" do
+      for script <- ["function event nil", "function f return"] do
+        assert {:error, message} = Runtime.validate(:lua, script)
+        assert message =~ "does not parse"
+        assert {:error, message} = Runtime.execute(:lua, script, %{}, nil)
+        refute message =~ "crashed"
+      end
+    end
+
     test "accepts a script that parses but raises at runtime (it parks at dispatch)" do
       # Early validation stops at "does it parse"; a runtime error is the
       # platform's job to handle later (park + reprocess), not to reject here.
