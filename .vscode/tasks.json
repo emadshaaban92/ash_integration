@@ -1,0 +1,68 @@
+{
+    // See https://go.microsoft.com/fwlink/?LinkId=733558
+    // for the documentation about the tasks.json format
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Delete Database",
+            "type": "shell",
+            "command": "mix ecto.drop",
+            "options": {
+                "cwd": "${workspaceFolder}/example"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Initialize Clean Environment",
+            "type": "shell",
+            "command": "mix ecto.reset",
+            "options": {
+                "cwd": "${workspaceFolder}/example"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Format Everything",
+            "type": "shell",
+            "command": "mix format",
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Server",
+            "type": "shell",
+            "command": "mix phx.server",
+            "options": {
+                "cwd": "${workspaceFolder}/example"
+            },
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Tidewave",
+            "type": "shell",
+            "command": "tidewave -p 9000",
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        }
+    ]
+}

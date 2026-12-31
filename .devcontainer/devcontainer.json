@@ -1,13 +1,8 @@
 {
-  "name": "Dev Environmet",
+  "name": "AshIntegration Dev Environment",
   "dockerComposeFile": [
     "../docker-compose.yml"
   ],
-  "features": {
-    "ghcr.io/rocker-org/devcontainer-features/apt-packages:1": {
-      "packages": "nano,inotify-tools"
-    }
-  },
   "remoteUser": "ubuntu",
   "service": "app",
   "workspaceFolder": "/home/ubuntu/workspace",
@@ -18,6 +13,7 @@
         "ms-azuretools.vscode-docker",
         "eamodio.gitlens",
         "phoenixframework.phoenix",
+        "ms-ossdata.vscode-pgsql",
         "tamasfe.even-better-toml"
       ]
     }
