@@ -21,6 +21,10 @@ services:
     volumes:
       - ./.:/home/ubuntu/workspace
       - claude-data:/home/ubuntu/.claude
+      # Kept across rebuilds: Tidewave's bun, its agent bridge, Expert.
+      - cache-data:/home/ubuntu/.cache
+      - gh-config:/home/ubuntu/.config/gh
+      - glab-config:/home/ubuntu/.config/glab-cli
   db:
     image: postgres:18
     environment:
@@ -98,5 +102,6 @@ volumes:
   db-data:
   redpanda-data:
   claude-data:
-
-
+  cache-data:
+  gh-config:
+  glab-config:

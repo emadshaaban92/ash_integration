@@ -1,7 +1,9 @@
+# Shared by all our Elixir projects, down to the "This project only" line: while
+# that part is the same in each, Docker builds it once and every project reuses
+# it. Change it in all of them together. What one project needs goes below it.
 ARG ELIXIR_VERSION=1.20.5
 ARG OTP_VERSION=29.2.1
-ARG UBUNTU_VERSION=noble-20261214
-
+ARG UBUNTU_VERSION=resolute-20261123
 
 ARG BASE_IMAGE="hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-ubuntu-${UBUNTU_VERSION}"
 
@@ -14,40 +16,22 @@ ARG USER_GID=$USER_UID
 RUN groupmod -o -g $USER_GID $USERNAME
 RUN usermod -u $USER_UID -g $USERNAME $USERNAME
 
-
 RUN apt-get update \
-    && apt-get install -y software-properties-common sudo watchman dnsutils curl unzip cmake build-essential git postgresql-common \
+    && apt-get install -y --no-install-recommends software-properties-common sudo watchman inotify-tools nano bind9-dnsutils curl unzip cmake build-essential git postgresql-common openssh-client gnupg procps gh glab ffmpeg python3 \
     && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
-    && apt-get install -y postgresql-client-common postgresql-client-18 \
+    && apt-get install -y --no-install-recommends postgresql-client-common postgresql-client-19 \
+    && add-apt-repository ppa:xtradeb/apps -y && apt-get update && apt-get install -y --no-install-recommends chromium \
     && echo $USERNAME ALL=\(root\) NOPASSWD:ALL > /etc/sudoers.d/$USERNAME \
     && chmod 0440 /etc/sudoers.d/$USERNAME
-
-# ********************************************************
-# * Anything else you want to do like clean up goes here *
-# ********************************************************
-
-ARG PROTOC_VERSION=25.9
-
-RUN curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip \
-    && unzip protoc-$PROTOC_VERSION-linux-x86_64.zip -d usr/local \
-    && rm protoc-$PROTOC_VERSION-linux-x86_64.zip
-
-ARG GRPCURL_VERSION=1.9.3
-
-RUN curl -LO https://github.com/fullstorydev/grpcurl/releases/download/v$GRPCURL_VERSION/grpcurl_${GRPCURL_VERSION}_linux_x86_64.tar.gz \
-    && tar -xzf grpcurl_${GRPCURL_VERSION}_linux_x86_64.tar.gz -C /usr/local/bin \
-    && rm grpcurl_${GRPCURL_VERSION}_linux_x86_64.tar.gz
 
 RUN mkdir /app
 RUN chown $USERNAME /app
 
-ARG TIDEWAVE_VERSION=v0.4.4
-RUN curl -sL -o tidewave https://github.com/tidewave-ai/tidewave_app/releases/download/$TIDEWAVE_VERSION/tidewave-cli-$(uname -m)-unknown-linux-gnu \
+ARG TIDEWAVE_VERSION=v1.2.1
+RUN curl -fsSL -o tidewave https://github.com/tidewave-ai/tidewave_app/releases/download/$TIDEWAVE_VERSION/tidewave-cli-$(uname -m)-unknown-linux-gnu \
     && chmod +x tidewave \
     && mv tidewave /usr/local/bin/
 
-
-# [Optional] Set the default user. Omit if you want to keep the default as root.
 USER $USERNAME
 
 RUN curl -fsSL https://claude.ai/install.sh | bash \
@@ -55,7 +39,32 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 
 ENV CLAUDE_CODE_EXECUTABLE=/home/$USERNAME/.local/bin/claude
 
-RUN mix local.hex --force && mix archive.install hex phx_new --force && mix local.rebar --force && mix escript.install hex protobuf --force
+# ~/.cache is a volume. Created here so the user owns it; bun caches into it.
+ENV BUN_INSTALL_CACHE_DIR=/home/$USERNAME/.cache/bun
+RUN mkdir -p /home/$USERNAME/.cache
+
+# ~/.config/gh and ~/.config/glab-cli are volumes holding the CLI tokens;
+# created so the user owns them.
+RUN mkdir -p /home/$USERNAME/.config/gh /home/$USERNAME/.config/glab-cli
+
+RUN mix local.hex --force && mix archive.install hex phx_new --force && mix local.rebar --force
+
+# ---- This project only ----
+
+USER root
+
+ARG PROTOC_VERSION=37.1
+RUN curl -fsSLO https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip \
+    && unzip protoc-$PROTOC_VERSION-linux-x86_64.zip -d /usr/local \
+    && rm protoc-$PROTOC_VERSION-linux-x86_64.zip
+
+ARG GRPCURL_VERSION=1.9.4
+RUN curl -fsSLO https://github.com/fullstorydev/grpcurl/releases/download/v$GRPCURL_VERSION/grpcurl_${GRPCURL_VERSION}_linux_x86_64.tar.gz \
+    && tar -xzf grpcurl_${GRPCURL_VERSION}_linux_x86_64.tar.gz -C /usr/local/bin grpcurl \
+    && rm grpcurl_${GRPCURL_VERSION}_linux_x86_64.tar.gz
+
+USER $USERNAME
+
+RUN mix escript.install hex protobuf --force
 
 ENV PATH="${PATH}:/home/$USERNAME/.mix/escripts"
-
